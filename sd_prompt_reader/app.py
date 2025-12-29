@@ -69,8 +69,9 @@ class App(Tk):
         self.icon_image = CTkImage(Image.open(ICON_FILE), size=(100, 100))
         self.icon_cube_image = CTkImage(Image.open(ICON_CUBE_FILE), size=(100, 100))
 
-        self.icon_image_pi = PhotoImage(file=ICON_FILE)
-        self.iconphoto(False, self.icon_image_pi)
+        # Temporarily commented out due to PhotoImage PNG loading issue on macOS
+        # self.icon_image_pi = PhotoImage(file=ICON_FILE)
+        # self.iconphoto(False, self.icon_image_pi)
         if platform.system() == "Windows":
             self.iconbitmap(ICO_FILE)
 
@@ -530,6 +531,13 @@ class App(Tk):
         self.bind("<space>", self.open_next_file)
         self.bind("<Left>", self.open_previous_file)
         self.bind("<Right>", self.open_next_file)
+        
+        # bind mouse wheel for file navigation
+        # Windows and Linux
+        self.bind("<MouseWheel>", self._on_mouse_wheel)
+        # macOS
+        self.bind("<Button-4>", lambda e: self.open_previous_file())
+        self.bind("<Button-5>", lambda e: self.open_next_file())
 
         # update checker
         self.update_checker = UpdateChecker(self.status_bar)
@@ -582,6 +590,16 @@ class App(Tk):
             # current file not in directory listing, open last file
             prev_file = directory / files[-1]
             self.display_info(str(prev_file), is_selected=True)
+
+    def _on_mouse_wheel(self, event):
+        """Handle mouse wheel events for file navigation (Windows/Linux)"""
+        if event.delta > 0:
+            # Scroll up - previous file
+            self.open_previous_file()
+        elif event.delta < 0:
+            # Scroll down - next file
+            self.open_next_file()
+
 
     def toggle_file_list(self):
         """Toggle file list visibility"""
