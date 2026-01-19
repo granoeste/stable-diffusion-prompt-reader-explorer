@@ -578,12 +578,21 @@ class App(Tk):
 
     def _on_mouse_wheel(self, event):
         """Handle mouse wheel events for file navigation (Windows/Linux)"""
-        if event.delta > 0:
-            # Scroll up - previous file
-            self.open_previous_file()
-        elif event.delta < 0:
-            # Scroll down - next file
-            self.open_next_file()
+        # Check if mouse is over the image label
+        x = self.winfo_pointerx()
+        y = self.winfo_pointery()
+        widget_x = self.image_label.winfo_rootx()
+        widget_y = self.image_label.winfo_rooty()
+        widget_w = self.image_label.winfo_width()
+        widget_h = self.image_label.winfo_height()
+
+        if widget_x <= x <= widget_x + widget_w and widget_y <= y <= widget_y + widget_h:
+            if event.delta > 0:
+                # Scroll up - previous file
+                self.open_previous_file()
+            elif event.delta < 0:
+                # Scroll down - next file
+                self.open_next_file()
 
 
 
