@@ -524,6 +524,12 @@ class App(Tk):
         self.bind("<Button-4>", lambda e: self.open_previous_file())
         self.bind("<Button-5>", lambda e: self.open_next_file())
 
+        # bind save shortcut
+        self.bind("<Control-s>", lambda e: self.save_data())
+        self.bind("<Command-s>", lambda e: self.save_data())
+        self.bind("<Shift-Control-S>", lambda e: self.save_data(save_mode="overwrite the original image"))
+        self.bind("<Shift-Command-S>", lambda e: self.save_data(save_mode="overwrite the original image"))
+
         # update checker
         self.update_checker = UpdateChecker(self.status_bar)
 
