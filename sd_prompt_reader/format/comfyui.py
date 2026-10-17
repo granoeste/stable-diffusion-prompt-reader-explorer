@@ -25,6 +25,13 @@ class ComfyUI(BaseFormat):
         "CLIPTextEncodeSDXLRefiner",
     ]
     SAVE_IMAGE_TYPE = ["SaveImage", "Image Save", "SDPromptSaver"]
+    UNET_LOADER_TYPE = ["UNETLoader", "UnetLoaderGGUF"]
+    CUSTOM_SAMPLER_TYPE = ["SamplerCustomAdvanced"]
+    # input keys holding prompt text in custom text encoders / primitive nodes
+    TEXT_INPUT_KEYS = ["text", "prompt"]
+    PRIMITIVE_TEXT_KEYS = ["value", "text", "string", "prompt"]
+    # dual-output encoders (e.g. TextEncodeQwenImage21) emit negative on slot 1
+    NEGATIVE_TEXT_KEY = "negative_prompt"
 
     SETTING_KEY = [
         "ckpt_name",
@@ -65,15 +72,17 @@ class ComfyUI(BaseFormat):
         self._comfy_png()
 
     def _comfy_png(self):
-        self._prompt = self._info.get("prompt", {})
-        self._workflow = self._info.get("workflow", {})
+        self._prompt = self._info.get("prompt", "")
+        self._workflow = self._info.get("workflow", "")
         prompt_json = json.loads(str(self._prompt))
 
         # find end node of each flow
         end_nodes = list(
             filter(
                 lambda item: item[-1].get("class_type")
-                in ["SaveImage"] + ComfyUI.KSAMPLER_TYPES,
+                in ["SaveImage"]
+                + ComfyUI.KSAMPLER_TYPES
+                + ComfyUI.CUSTOM_SAMPLER_TYPE,
                 prompt_json.items(),
             )
         )
@@ -263,24 +272,11 @@ class ComfyUI(BaseFormat):
                                 last_flow2, last_node2 = self._comfy_traverse(
                                     prompt, value[0]
                                 )
-                            case "positive":
-                                positive = self._comfy_traverse(prompt, value[0])
-                                if isinstance(positive, str):
-                                    self._positive = positive
-                                elif isinstance(positive, dict):
-                                    if positive_prompt := positive.get("positive"):
-                                        self._positive = positive_prompt
-                                    else:
-                                        self._positive_sdxl.update(positive)
-                            case "negative":
-                                negative = self._comfy_traverse(prompt, value[0])
-                                if isinstance(negative, str):
-                                    self._negative = negative
-                                elif isinstance(negative, dict):
-                                    if negative_prompt := negative.get("negative"):
-                                        self._negative = negative_prompt
-                                    else:
-                                        self._negative_sdxl.update(negative)
+                            case prompt_key if prompt_key in ("positive", "negative"):
+                                self._apply_conditioning(
+                                    self._traverse_conditioning(prompt, value),
+                                    prompt_key,
+                                )
                             case key_name if key_name in ("seed", "noise_seed"):
                                 # handle "CR Seed"
                                 if isinstance(value, list):
@@ -308,6 +304,11 @@ class ComfyUI(BaseFormat):
                     node += last_node1 + last_node2
                 except:
                     print("comfyUI KSampler error")
+            case node_type if node_type in ComfyUI.CUSTOM_SAMPLER_TYPE:
+                try:
+                    flow, node = self._traverse_custom_sampler(prompt, inputs, node)
+                except Exception:
+                    print("comfyUI SamplerCustomAdvanced error")
             case node_type if node_type in ComfyUI.CLIP_TEXT_ENCODE_TYPE:
                 try:
                     match node_type:
@@ -376,6 +377,8 @@ class ComfyUI(BaseFormat):
                     return inputs, node
                 except:
                     print("comfyUI CheckpointLoader error")
+            case node_type if node_type in ComfyUI.UNET_LOADER_TYPE:
+                return {"ckpt_name": inputs.get("unet_name")}, node
             case node_type if node_type in ComfyUI.VAE_ENCODE_TYPE:
                 try:
                     last_flow, last_node = self._comfy_traverse(
@@ -462,6 +465,8 @@ class ComfyUI(BaseFormat):
                     return inputs.get("text_positive"), inputs.get("text_negative")
                 except:
                     print("comfyUI SDXLPromptStyler error")
+            case "ConditioningZeroOut":
+                return ""
             case "CR Seed":
                 try:
                     return inputs.get("seed")
@@ -469,6 +474,11 @@ class ComfyUI(BaseFormat):
                     print("comfyUI CR Seed error")
             case _:
                 try:
+                    # custom text encoders, e.g. MiniMaxH3ReferenceToVideo
+                    if inputs.get("clip") and (
+                        text := self._resolve_text_input(prompt, inputs)
+                    ):
+                        return text
                     last_flow = {}
                     last_node = []
                     if inputs.get("samples"):
@@ -502,3 +512,87 @@ class ComfyUI(BaseFormat):
                 except:
                     print("comfyUI bridging node error")
         return flow, node
+
+    def _apply_conditioning(self, result, key: str) -> None:
+        """Store a traversed conditioning result as the positive/negative prompt."""
+        if isinstance(result, dict):
+            if not result.get(key):
+                sdxl = self._positive_sdxl if key == "positive" else self._negative_sdxl
+                sdxl.update(result)
+                return
+            result = result[key]
+        if isinstance(result, str):
+            setattr(self, f"_{key}", result)
+
+    def _traverse_conditioning(self, prompt: dict, link: list):
+        """Traverse a conditioning link, honouring the output slot of dual-output encoders."""
+        node_id = str(link[0])
+        slot = link[1] if len(link) > 1 else 0
+        inputs = prompt.get(node_id, {}).get("inputs", {})
+        if slot == 1 and inputs.get("clip"):
+            text = self._resolve_text(prompt, inputs.get(ComfyUI.NEGATIVE_TEXT_KEY))
+            if text is not None:
+                return text
+        return self._comfy_traverse(prompt, node_id)
+
+    def _traverse_flow(self, prompt: dict, link) -> tuple[dict, list]:
+        """Traverse a linked node, keeping only (flow, nodes) results."""
+        if not isinstance(link, list):
+            return {}, []
+        result = self._comfy_traverse(prompt, str(link[0]))
+        return result if isinstance(result, tuple) else ({}, [])
+
+    @staticmethod
+    def _widget_inputs(prompt: dict, link) -> dict:
+        """Return the non-link (widget) inputs of a linked node."""
+        if not isinstance(link, list) or str(link[0]) not in prompt:
+            return {}
+        inputs = prompt[str(link[0])].get("inputs", {})
+        return {k: v for k, v in inputs.items() if not isinstance(v, list)}
+
+    def _traverse_custom_sampler(
+        self, prompt: dict, inputs: dict, node: list
+    ) -> tuple[dict, list]:
+        """SamplerCustomAdvanced: settings live in its noise/sampler/sigmas/guider nodes."""
+        flow = {}
+        for key in ("noise", "sampler", "sigmas", "guider"):
+            flow = merge_dict(flow, self._widget_inputs(prompt, inputs.get(key)))
+
+        guider_link = inputs.get("guider")
+        guider = prompt[str(guider_link[0])].get("inputs", {}) if guider_link else {}
+        positive = (
+            guider.get("positive") or guider.get("conditioning") or guider.get("cond1")
+        )
+        if positive:
+            self._apply_conditioning(
+                self._traverse_conditioning(prompt, positive), "positive"
+            )
+        if negative := guider.get("negative"):
+            self._apply_conditioning(
+                self._traverse_conditioning(prompt, negative), "negative"
+            )
+
+        model_flow, model_node = self._traverse_flow(prompt, guider.get("model"))
+        latent_flow, latent_node = self._traverse_flow(
+            prompt, inputs.get("latent_image")
+        )
+        flow = merge_dict(flow, model_flow)
+        flow = merge_dict(flow, latent_flow)
+        return flow, node + model_node + latent_node
+
+    def _resolve_text_input(self, prompt: dict, inputs: dict) -> str | None:
+        for key in ComfyUI.TEXT_INPUT_KEYS:
+            if (text := self._resolve_text(prompt, inputs.get(key))) is not None:
+                return text
+        return None
+
+    def _resolve_text(self, prompt: dict, value) -> str | None:
+        """Resolve a text input, following links into primitive string nodes."""
+        if isinstance(value, str):
+            return value
+        if isinstance(value, list) and value and str(value[0]) in prompt:
+            node_inputs = prompt[str(value[0])].get("inputs", {})
+            for key in ComfyUI.PRIMITIVE_TEXT_KEYS:
+                if (text := self._resolve_text(prompt, node_inputs.get(key))) is not None:
+                    return text
+        return None
