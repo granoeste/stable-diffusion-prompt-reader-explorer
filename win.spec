@@ -1,4 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+import customtkinter
 
 
 block_cipher = None
@@ -8,7 +10,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('sd_prompt_reader/resources', 'sd_prompt_reader/resources'), ('venv/lib/site-packages/customtkinter', 'customtkinter')],
+    datas=[('sd_prompt_reader/resources', 'sd_prompt_reader/resources'), (os.path.dirname(customtkinter.__file__), 'customtkinter')],
     hiddenimports=['sd_prompt_reader'],
     hookspath=['.'],
     hooksconfig={},
