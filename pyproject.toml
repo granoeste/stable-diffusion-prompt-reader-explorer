@@ -37,6 +37,9 @@ click = ">=8.1.7,<8.2.0"
 [tool.poetry.scripts]
 sd-prompt-reader = "sd_prompt_reader.app:main"
 sd-prompt-reader-cli = "sd_prompt_reader.cli:cli"
+sd-prompt-move = "sd_prompt_reader.tools:move_images"
+sd-prompt-export = "sd_prompt_reader.tools:export_prompts"
+sd-prompt-import = "sd_prompt_reader.tools:import_prompts"
 
 [build-system]
 requires = ["poetry-core"]
