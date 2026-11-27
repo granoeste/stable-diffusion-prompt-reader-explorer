@@ -29,7 +29,11 @@ class ComfyUI(BaseFormat):
     CUSTOM_SAMPLER_TYPE = ["SamplerCustomAdvanced"]
     # input keys holding prompt text in custom text encoders / primitive nodes
     TEXT_INPUT_KEYS = ["text", "prompt"]
-    PRIMITIVE_TEXT_KEYS = ["value", "text", "string", "prompt"]
+    # "source": pass-through nodes such as PreviewAny
+    PRIMITIVE_TEXT_KEYS = ["value", "text", "string", "prompt", "source"]
+    # string nodes whose output must be computed rather than passed through
+    SWITCH_TYPE = ["ComfySwitchNode"]
+    STRING_REPLACE_TYPE = ["StringReplace"]
     # dual-output encoders (e.g. TextEncodeQwenImage21) emit negative on slot 1
     NEGATIVE_TEXT_KEY = "negative_prompt"
 
@@ -269,8 +273,10 @@ class ComfyUI(BaseFormat):
                                 elif isinstance(traverse_result, dict):
                                     flow.update({key: traverse_result.get("ckpt_name")})
                             case "latent_image":
-                                last_flow2, last_node2 = self._comfy_traverse(
-                                    prompt, value[0]
+                                # may link to a text encoder's latent output
+                                # (e.g. MiniMaxH3ImageConditioning slot 1)
+                                last_flow2, last_node2 = self._traverse_flow(
+                                    prompt, value
                                 )
                             case prompt_key if prompt_key in ("positive", "negative"):
                                 self._apply_conditioning(
@@ -590,9 +596,36 @@ class ComfyUI(BaseFormat):
         """Resolve a text input, following links into primitive string nodes."""
         if isinstance(value, str):
             return value
+        if not (isinstance(value, list) and value and str(value[0]) in prompt):
+            return None
+        node = prompt[str(value[0])]
+        node_inputs = node.get("inputs", {})
+        match node.get("class_type"):
+            case node_type if node_type in ComfyUI.SWITCH_TYPE:
+                switch = self._resolve_bool(prompt, node_inputs.get("switch"))
+                if switch is None:
+                    return None
+                branch = "on_true" if switch else "on_false"
+                return self._resolve_text(prompt, node_inputs.get(branch))
+            case node_type if node_type in ComfyUI.STRING_REPLACE_TYPE:
+                parts = [
+                    self._resolve_text(prompt, node_inputs.get(key))
+                    for key in ("string", "find", "replace")
+                ]
+                if None in parts:
+                    return None
+                string, find, replace = parts
+                return string.replace(find, replace)
+        for key in ComfyUI.PRIMITIVE_TEXT_KEYS:
+            if (text := self._resolve_text(prompt, node_inputs.get(key))) is not None:
+                return text
+        return None
+
+    def _resolve_bool(self, prompt: dict, value) -> bool | None:
+        """Resolve a boolean input, following links into primitive boolean nodes."""
+        if isinstance(value, bool):
+            return value
         if isinstance(value, list) and value and str(value[0]) in prompt:
             node_inputs = prompt[str(value[0])].get("inputs", {})
-            for key in ComfyUI.PRIMITIVE_TEXT_KEYS:
-                if (text := self._resolve_text(prompt, node_inputs.get(key))) is not None:
-                    return text
+            return self._resolve_bool(prompt, node_inputs.get("value"))
         return None
